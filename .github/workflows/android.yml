@@ -47,6 +47,15 @@ jobs:
           sed -i 's/minSdkVersion 23/minSdkVersion 24/' TMessagesProj_App/build.gradle
           grep -n "minSdkVersion" TMessagesProj_App/build.gradle
 
+      - name: Allow Chaquopy classes in R8
+        run: |
+          cat >> TMessagesProj/proguard-rules.pro <<'EOF'
+
+          # Chaquopy loads com.chaquo.python.* at runtime; R8 cannot see them.
+          -dontwarn com.chaquo.**
+          EOF
+          grep -n "chaquo" TMessagesProj/proguard-rules.pro
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
