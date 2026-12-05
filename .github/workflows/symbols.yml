@@ -1,0 +1,159 @@
+name: RespeGram symbols (x86_64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  symbols:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get update -qq
+          sudo apt-get install -y ccache
+          ccache --version | head -1
+          df -h /
+
+      - name: Checkout Static-Android source
+        uses: actions/checkout@v4
+        with:
+          repository: serrov3061/Static-Android
+          ref: 7cef05f8f60ab21fcd0b71f6ce296a7f817345dc
+          fetch-depth: 1
+
+      - name: Apply RespeGram patch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download respegram-android-patch -R "${{ github.repository }}" -p android.patch --dir "$RUNNER_TEMP"
+          git apply --binary --whitespace=nowarn "$RUNNER_TEMP/android.patch"
+
+      - name: Build x86_64 only
+        run: |
+          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"/abiFilters "x86_64"/g' TMessagesProj/build.gradle TMessagesProj_App/build.gradle
+          grep -n 'abiFilters' TMessagesProj/build.gradle TMessagesProj_App/build.gradle
+          sed -i 's/minSdkVersion 23/minSdkVersion 24/' TMessagesProj_App/build.gradle
+
+      - name: Allow Chaquopy classes in R8
+        run: |
+          cat >> TMessagesProj/proguard-rules.pro <<'EOF'
+          -dontwarn com.chaquo.**
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install SDK components
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+          TOOLS=$(ls -d "$SDK"/cmdline-tools/*/bin 2>/dev/null | head -n1)
+          echo "$TOOLS" >> $GITHUB_PATH
+          yes | "$TOOLS/sdkmanager" --licenses > /dev/null || true
+          "$TOOLS/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: |
+            ccache-
+
+      - name: Configure local.properties
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Configure Maven mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def redirect = { repos ->
+              repos.withType(MavenArtifactRepository).configureEach { repo ->
+                  def u = repo.url.toString()
+                  if (u.startsWith('https://repo.maven.apache.org/maven2') || u.startsWith('https://repo1.maven.org/maven2')) {
+                      repo.url = MIRROR
+                  }
+              }
+          }
+          beforeSettings { settings ->
+              redirect(settings.pluginManagement.repositories)
+              redirect(settings.dependencyResolutionManagement.repositories)
+          }
+          settingsEvaluated { settings ->
+              redirect(settings.pluginManagement.repositories)
+              redirect(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects { p ->
+              redirect(p.buildscript.repositories)
+              redirect(p.repositories)
+              p.repositories {
+                  google()
+                  mavenCentral()
+                  maven { url 'https://maven.aliucord.com/releases' }
+              }
+          }
+          EOF
+
+      - name: Generate signing keystore
+        run: |
+          mkdir -p TMessagesProj/config
+          keytool -genkeypair -v \
+            -keystore TMessagesProj/config/release.keystore \
+            -storepass respegram -keypass respegram \
+            -alias respegram -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=RespeGram, OU=RespeGram, O=RespeGram, L=Moscow, ST=Moscow, C=RU"
+
+      - name: Build (native x86_64 + apk)
+        env:
+          RELEASE_STORE_PASSWORD: respegram
+          RELEASE_KEY_ALIAS: respegram
+          RELEASE_KEY_PASSWORD: respegram
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_App:assembleAfatRelease --no-daemon --stacktrace || true
+
+      - name: Symbolize native crash
+        if: always()
+        run: |
+          set -x
+          NDKBIN=$(ls -d $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin | head -1)
+          echo "NDKBIN=$NDKBIN"
+          find . -name 'libtmessages.49.so' -size +10M 2>/dev/null
+          SO=$(find . -name 'libtmessages.49.so' -size +10M 2>/dev/null | grep -v '/build/apk/' | head -1)
+          if [ -z "$SO" ]; then echo "NO UNSTRIPPED LIB FOUND"; exit 0; fi
+          ls -l "$SO"
+          "$NDKBIN/llvm-readelf" -S "$SO" | grep -E 'symtab|debug_info|debug_line|text' || true
+          "$NDKBIN/llvm-nm" -C --defined-only -S --numeric-sort "$SO" > nm_x86_64.txt || true
+          wc -l nm_x86_64.txt
+          for a in 0x16ab5c5 0x105b65a 0x104ef4b 0x10330f5 0x10458d3 0x104b4c5 0x102f2ca 0x1031d8f; do
+            echo "=== $a"
+            "$NDKBIN/llvm-addr2line" -f -C -i -e "$SO" $a || true
+          done
+          cp "$SO" libtmessages.49-x86_64-unstripped.so
+
+      - name: Upload symbols
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: symbols-x86_64
+          path: |
+            nm_x86_64.txt
+            libtmessages.49-x86_64-unstripped.so
+          if-no-files-found: warn
+          compression-level: 0
