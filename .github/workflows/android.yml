@@ -33,6 +33,15 @@ jobs:
           grep -n "20f22a9b08e09d29" TMessagesProj/jni/tgnet/Handshake.cpp | head -3
           grep -n "APP_PACKAGE" gradle.properties
 
+      - name: Fix Google Services package names
+        run: |
+          sed -i 's/org\.respegram\.messenger/com.respegram.org/g' TMessagesProj_App/google-services.json
+          if [ -f TMessagesProj_AppHuawei/agconnect-services.json ]; then
+            sed -i 's/org\.respegram\.messenger/com.respegram.org/g' TMessagesProj_AppHuawei/agconnect-services.json
+          fi
+          echo "=== google-services packages ==="
+          grep -n '"package_name"' TMessagesProj_App/google-services.json
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
