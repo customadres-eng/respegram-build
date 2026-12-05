@@ -30,11 +30,28 @@ jobs:
           gh release download respegram-android-patch -R "${{ github.repository }}" -p android.patch --dir "$RUNNER_TEMP"
           git apply --binary --whitespace=nowarn "$RUNNER_TEMP/android.patch"
 
+      - name: Fix Google Services package names
+        run: |
+          sed -i 's/org\.respegram\.messenger/com.respegram.org/g' TMessagesProj_App/google-services.json
+          grep -n '"package_name"' TMessagesProj_App/google-services.json
+
       - name: Build x86_64 only
         run: |
-          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"/abiFilters "x86_64"/g' TMessagesProj/build.gradle TMessagesProj_App/build.gradle
+          # app module flavors
+          sed -i -E 's/abiFilters .*/abiFilters "x86_64"/' TMessagesProj_App/build.gradle
+          # library module: AGP picks its own ABI set here, so force it too
+          python3 - <<'PY'
+          import io
+          p = 'TMessagesProj/build.gradle'
+          s = io.open(p, encoding='utf-8').read()
+          if 'abiFilters' not in s:
+              s = s.replace('    defaultConfig {\n',
+                            '    defaultConfig {\n        ndk { abiFilters "x86_64" }\n', 1)
+          io.open(p, 'w', encoding='utf-8').write(s)
+          PY
           grep -n 'abiFilters' TMessagesProj/build.gradle TMessagesProj_App/build.gradle
           sed -i 's/minSdkVersion 23/minSdkVersion 24/' TMessagesProj_App/build.gradle
+          grep -n 'minSdkVersion' TMessagesProj_App/build.gradle
 
       - name: Allow Chaquopy classes in R8
         run: |
@@ -134,9 +151,14 @@ jobs:
           set -x
           NDKBIN=$(ls -d $ANDROID_HOME/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin | head -1)
           echo "NDKBIN=$NDKBIN"
+          echo "=== all unstripped libs ==="
           find . -name 'libtmessages.49.so' -size +10M 2>/dev/null
-          SO=$(find . -name 'libtmessages.49.so' -size +10M 2>/dev/null | grep -v '/build/apk/' | head -1)
-          if [ -z "$SO" ]; then echo "NO UNSTRIPPED LIB FOUND"; exit 0; fi
+          SO=$(find TMessagesProj/build/intermediates/cxx -path '*/obj/x86_64/libtmessages.49.so' 2>/dev/null | head -1)
+          if [ -z "$SO" ]; then
+            SO=$(find . -name 'libtmessages.49.so' -size +10M 2>/dev/null | grep '/obj/x86_64/' | head -1)
+          fi
+          if [ -z "$SO" ]; then echo "NO UNSTRIPPED x86_64 LIB FOUND"; exit 1; fi
+          echo "SO=$SO"
           ls -l "$SO"
           "$NDKBIN/llvm-readelf" -S "$SO" | grep -E 'symtab|debug_info|debug_line|text' || true
           "$NDKBIN/llvm-nm" -C --defined-only -S --numeric-sort "$SO" > nm_x86_64.txt || true
