@@ -110,7 +110,20 @@ jobs:
           }
           EOF
 
+      - name: Generate signing keystore
+        run: |
+          mkdir -p TMessagesProj/config
+          keytool -genkeypair -v \
+            -keystore TMessagesProj/config/release.keystore \
+            -storepass respegram -keypass respegram \
+            -alias respegram -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=RespeGram, OU=RespeGram, O=RespeGram, L=Moscow, ST=Moscow, C=RU"
+
       - name: Build RespeGram APK
+        env:
+          RELEASE_STORE_PASSWORD: respegram
+          RELEASE_KEY_ALIAS: respegram
+          RELEASE_KEY_PASSWORD: respegram
         run: |
           chmod +x gradlew
           for attempt in 1 2 3; do
