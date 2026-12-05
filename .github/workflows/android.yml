@@ -124,7 +124,7 @@ jobs:
             -alias respegram -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=RespeGram, OU=RespeGram, O=RespeGram, L=Moscow, ST=Moscow, C=RU"
 
-      - name: Build RespeGram APK
+      - name: Build RespeGram APK (release)
         env:
           RELEASE_STORE_PASSWORD: respegram
           RELEASE_KEY_ALIAS: respegram
@@ -133,7 +133,7 @@ jobs:
           chmod +x gradlew
           for attempt in 1 2 3; do
             echo "=== gradle attempt $attempt ==="
-            if ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon --stacktrace; then
+            if ./gradlew :TMessagesProj_App:assembleAfatRelease --no-daemon --stacktrace; then
               exit 0
             fi
             echo "=== attempt $attempt failed, retrying in 30s ==="
@@ -150,7 +150,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: RespeGram-13.2.1-debug
-          path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
+          name: RespeGram-13.2.1-release
+          path: TMessagesProj_App/build/outputs/apk/afat/release/*.apk
           if-no-files-found: error
           compression-level: 0
