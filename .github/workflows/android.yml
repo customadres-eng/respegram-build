@@ -103,6 +103,8 @@ jobs:
               redirect(p.buildscript.repositories)
               redirect(p.repositories)
               p.repositories {
+                  google()
+                  mavenCentral()
                   maven { url 'https://maven.aliucord.com/releases' }
               }
           }
