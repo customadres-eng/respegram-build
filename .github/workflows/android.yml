@@ -102,6 +102,9 @@ jobs:
           allprojects { p ->
               redirect(p.buildscript.repositories)
               redirect(p.repositories)
+              p.repositories {
+                  maven { url 'https://maven.aliucord.com/releases' }
+              }
           }
           EOF
 
