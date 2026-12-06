@@ -1,0 +1,257 @@
+name: NeersGram Debug APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout Static-Android source
+        uses: actions/checkout@v4
+        with:
+          repository: serrov3061/Static-Android
+          ref: 7cef05f8f60ab21fcd0b71f6ce296a7f817345dc
+          fetch-depth: 1
+
+      - name: Checkout NeersGram brand files
+        uses: actions/checkout@v4
+        with:
+          path: .neersgram
+          fetch-depth: 1
+
+      - name: Apply RespeGram patch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download respegram-android-patch -R "${{ github.repository }}" -p android.patch --dir "$RUNNER_TEMP"
+          ls -l "$RUNNER_TEMP/android.patch"
+          git apply --binary --whitespace=nowarn "$RUNNER_TEMP/android.patch"
+          echo "=== sanity ==="
+          grep -n "respegram.ru" TMessagesProj/jni/tgnet/ConnectionsManager.cpp | head -3
+          grep -n "20f22a9b08e09d29" TMessagesProj/jni/tgnet/Handshake.cpp | head -3
+          grep -n "APP_PACKAGE" gradle.properties
+
+      - name: Rebrand to NeersGram (server, RSA key, name, icon)
+        run: |
+          python3 - <<'PY'
+          import glob, io, re, sys
+
+          pem = io.open('.neersgram/brand/neersgram/server_rsa.pub', encoding='utf-8').read().strip()
+          assert pem.startswith('-----BEGIN PUBLIC KEY-----'), 'bad pem'
+          assert pem.endswith('-----END PUBLIC KEY-----'), 'bad pem'
+          new_fp = '0xc51acc8968e307d3'
+
+          cm = 'TMessagesProj/jni/tgnet/ConnectionsManager.cpp'
+          s = io.open(cm, encoding='utf-8').read()
+          s = s.replace('_cfg.respegram.ru', '_cfg.neersgram.duckdns.org')
+          s = s.replace('dc.respegram.ru', 'neersgram.duckdns.org')
+          s = s.replace('{"31.76.79.20"}', '{"2.26.98.230"}')
+          s, n_cm = re.subn(r'-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----',
+                            lambda m: pem, s, flags=re.S)
+          io.open(cm, 'w', encoding='utf-8').write(s)
+
+          hs = 'TMessagesProj/jni/tgnet/Handshake.cpp'
+          h = io.open(hs, encoding='utf-8').read()
+          h, n_hs = re.subn(r'-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----',
+                            lambda m: pem, h, flags=re.S)
+          h = h.replace('0x20f22a9b08e09d29ULL', new_fp + 'ULL')
+          h = h.replace('0x20f22a9b08e09d29', new_fp)
+          io.open(hs, 'w', encoding='utf-8').write(h)
+
+          print('pem blocks replaced: ConnectionsManager=%d Handshake=%d' % (n_cm, n_hs))
+          if n_cm != 1 or n_hs != 1:
+              sys.exit('unexpected number of PEM blocks')
+
+          for p in glob.glob('TMessagesProj/src/main/res/values*/strings.xml'):
+              t = io.open(p, encoding='utf-8').read()
+              t2 = t.replace('RespeGram', 'NeersGram')
+              if t2 != t:
+                  io.open(p, 'w', encoding='utf-8').write(t2)
+
+          print('=== verify ===')
+          for needle in ('_cfg.neersgram.duckdns.org', 'neersgram.duckdns.org', '{"2.26.98.230"}', new_fp):
+              print(needle, s.count(needle))
+          PY
+          grep -n "_cfg.neersgram\|dc\.\|neersgram.duckdns\|2\.26\.98\.230" TMessagesProj/jni/tgnet/ConnectionsManager.cpp | head -6
+          grep -n "0xc51acc8968e307d3" TMessagesProj/jni/tgnet/Handshake.cpp | head -4
+          grep -n "BEGIN PUBLIC KEY" TMessagesProj/jni/tgnet/Handshake.cpp | head -2
+
+      - name: Replace launcher icons
+        run: |
+          for spec in "mdpi 48" "hdpi 72" "xhdpi 96" "xxhdpi 144" "xxxhdpi 192"; do
+            set -- $spec
+            cp ".neersgram/brand/neersgram/icon-$2.png" "TMessagesProj/src/main/res/mipmap-$1/ic_launcher.png"
+            cp ".neersgram/brand/neersgram/icon-$2.png" "TMessagesProj/src/main/res/mipmap-$1/ic_launcher_round.png"
+            echo "mipmap-$1 <- icon-$2.png"
+          done
+          ls -l TMessagesProj/src/main/res/mipmap-xxxhdpi/ic_launcher*.png
+          grep -n ">NeersGram<" TMessagesProj/src/main/res/values/strings.xml | head -3
+
+      - name: Fix Google Services package names
+        run: |
+          sed -i 's/org\.respegram\.messenger/com.respegram.org/g' TMessagesProj_App/google-services.json
+          if [ -f TMessagesProj_AppHuawei/agconnect-services.json ]; then
+            sed -i 's/org\.respegram\.messenger/com.respegram.org/g' TMessagesProj_AppHuawei/agconnect-services.json
+          fi
+          echo "=== google-services packages ==="
+          grep -n '"package_name"' TMessagesProj_App/google-services.json
+
+      - name: Align minSdk with library (24)
+        run: |
+          sed -i 's/minSdkVersion 23/minSdkVersion 24/' TMessagesProj_App/build.gradle
+          grep -n "minSdkVersion" TMessagesProj_App/build.gradle
+
+      - name: Fix server RSA public key parsing (SPKI)
+        run: |
+          python3 - <<'PY'
+          import io
+          p = 'TMessagesProj/jni/tgnet/Handshake.cpp'
+          s = io.open(p, encoding='utf-8').read()
+          before = s
+          s = s.replace(
+              'RSA *rsaKey = PEM_read_bio_RSAPublicKey(keyBio, nullptr, nullptr, nullptr);',
+              'RSA *rsaKey = PEM_read_bio_RSA_PUBKEY(keyBio, nullptr, nullptr, nullptr);')
+          s = s.replace(
+              'BIO_free(keyBio);\n\n        while (true) {',
+              'BIO_free(keyBio);\n        if (!rsaKey) {\n'
+              '            if (LOGS_ENABLED) DEBUG_E("handshake: failed to parse server RSA public key");\n'
+              '            innerDataBuffer->reuse();\n'
+              '            beginHandshake(false);\n'
+              '            return;\n'
+              '        }\n\n        while (true) {')
+          io.open(p, 'w', encoding='utf-8').write(s)
+          print('fix applied' if s != before else 'WARNING: no change')
+          PY
+          grep -n "PEM_read_bio_RSA_PUBKEY\|failed to parse server RSA" TMessagesProj/jni/tgnet/Handshake.cpp
+
+      - name: Allow Chaquopy classes in R8
+        run: |
+          cat >> TMessagesProj/proguard-rules.pro <<'EOF'
+
+          # Chaquopy loads com.chaquo.python.* at runtime; R8 cannot see them.
+          -dontwarn com.chaquo.**
+          EOF
+          grep -n "chaquo" TMessagesProj/proguard-rules.pro
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK info
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
+          TOOLS=$(ls -d "$SDK"/cmdline-tools/*/bin 2>/dev/null | head -n1)
+          echo "cmdline-tools: $TOOLS"
+          echo "$TOOLS" >> $GITHUB_PATH
+          echo "$SDK/platform-tools" >> $GITHUB_PATH
+          "$TOOLS/sdkmanager" --version
+
+      - name: Install SDK components
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          sdkmanager --list_installed | grep -E 'android-36|build-tools;36|ndk;27.2|cmake;3.22'
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Configure local.properties
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Configure Maven mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          def MIRROR = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def redirect = { repos ->
+              repos.withType(MavenArtifactRepository).configureEach { repo ->
+                  def u = repo.url.toString()
+                  if (u.startsWith('https://repo.maven.apache.org/maven2') || u.startsWith('https://repo1.maven.org/maven2')) {
+                      repo.url = MIRROR
+                  }
+              }
+          }
+          beforeSettings { settings ->
+              redirect(settings.pluginManagement.repositories)
+              redirect(settings.dependencyResolutionManagement.repositories)
+          }
+          settingsEvaluated { settings ->
+              redirect(settings.pluginManagement.repositories)
+              redirect(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects { p ->
+              redirect(p.buildscript.repositories)
+              redirect(p.repositories)
+              p.repositories {
+                  google()
+                  mavenCentral()
+                  maven { url 'https://maven.aliucord.com/releases' }
+              }
+          }
+          EOF
+
+      - name: Generate signing keystore
+        run: |
+          mkdir -p TMessagesProj/config
+          keytool -genkeypair -v \
+            -keystore TMessagesProj/config/release.keystore \
+            -storepass neersgram -keypass neersgram \
+            -alias neersgram -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=NeersGram, OU=NeersGram, O=NeersGram, L=Moscow, ST=Moscow, C=RU"
+
+      - name: Build NeersGram APK (debug)
+        env:
+          RELEASE_STORE_PASSWORD: neersgram
+          RELEASE_KEY_ALIAS: neersgram
+          RELEASE_KEY_PASSWORD: neersgram
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            echo "=== gradle attempt $attempt ==="
+            if ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon --stacktrace; then
+              exit 0
+            fi
+            echo "=== attempt $attempt failed, retrying in 30s ==="
+            sleep 30
+          done
+          exit 1
+
+      - name: Show output
+        if: always()
+        run: |
+          find TMessagesProj_App/build/outputs -type f | head -50
+          df -h /
+
+      - name: Rename APK
+        if: success()
+        run: |
+          mkdir -p out
+          cp TMessagesProj_App/build/outputs/apk/afat/debug/*.apk out/NeersGram-debug.apk
+          ls -lh out
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeersGram-debug
+          path: out/NeersGram-debug.apk
+          if-no-files-found: error
+          compression-level: 0
