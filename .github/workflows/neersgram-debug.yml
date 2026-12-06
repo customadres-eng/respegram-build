@@ -70,9 +70,13 @@ jobs:
           if n_cm != 1 or n_hs != 1:
               sys.exit('unexpected number of PEM blocks')
 
+          # Rebrand only the visible text of each resource: touching the
+          # name="RespeGram*" attributes would leave R.string.RespeGram* refs
+          # in the Java sources unresolved.
+          text_re = re.compile(r'>([^<>]*RespeGram[^<>]*)<')
           for p in glob.glob('TMessagesProj/src/main/res/values*/strings.xml'):
               t = io.open(p, encoding='utf-8').read()
-              t2 = t.replace('RespeGram', 'NeersGram')
+              t2 = text_re.sub(lambda m: '>' + m.group(1).replace('RespeGram', 'NeersGram') + '<', t)
               if t2 != t:
                   io.open(p, 'w', encoding='utf-8').write(t2)
 
@@ -83,6 +87,9 @@ jobs:
           grep -n "_cfg.neersgram\|dc\.\|neersgram.duckdns\|2\.26\.98\.230" TMessagesProj/jni/tgnet/ConnectionsManager.cpp | head -6
           grep -n "0xc51acc8968e307d3" TMessagesProj/jni/tgnet/Handshake.cpp | head -4
           grep -n "BEGIN PUBLIC KEY" TMessagesProj/jni/tgnet/Handshake.cpp | head -2
+          # Resource names must stay RespeGram* so the Java R.string refs resolve.
+          grep -c 'name="RespeGramVersion"' TMessagesProj/src/main/res/values/strings.xml
+          grep -c '>NeersGram' TMessagesProj/src/main/res/values/strings.xml
 
       - name: Replace launcher icons
         run: |
