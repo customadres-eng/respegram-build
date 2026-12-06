@@ -47,6 +47,33 @@ jobs:
           sed -i 's/minSdkVersion 23/minSdkVersion 24/' TMessagesProj_App/build.gradle
           grep -n "minSdkVersion" TMessagesProj_App/build.gradle
 
+      - name: Fix server RSA public key parsing (SPKI)
+        run: |
+          python3 - <<'PY'
+          import io
+          p = 'TMessagesProj/jni/tgnet/Handshake.cpp'
+          s = io.open(p, encoding='utf-8').read()
+          before = s
+          # The bundled RespeGram server key is a SubjectPublicKeyInfo PEM
+          # ("-----BEGIN PUBLIC KEY-----"), but it was parsed with the PKCS#1
+          # reader PEM_read_bio_RSAPublicKey(), which returns NULL. The handshake
+          # then called RSA_get0_key(NULL) and crashed with SIGSEGV at +0x8.
+          s = s.replace(
+              'RSA *rsaKey = PEM_read_bio_RSAPublicKey(keyBio, nullptr, nullptr, nullptr);',
+              'RSA *rsaKey = PEM_read_bio_RSA_PUBKEY(keyBio, nullptr, nullptr, nullptr);')
+          s = s.replace(
+              'BIO_free(keyBio);\n\n        while (true) {',
+              'BIO_free(keyBio);\n        if (!rsaKey) {\n'
+              '            if (LOGS_ENABLED) DEBUG_E("handshake: failed to parse server RSA public key");\n'
+              '            innerDataBuffer->reuse();\n'
+              '            beginHandshake(false);\n'
+              '            return;\n'
+              '        }\n\n        while (true) {')
+          io.open(p, 'w', encoding='utf-8').write(s)
+          print('fix applied' if s != before else 'WARNING: no change')
+          PY
+          grep -n "PEM_read_bio_RSA_PUBKEY\|failed to parse server RSA" TMessagesProj/jni/tgnet/Handshake.cpp
+
       - name: Allow Chaquopy classes in R8
         run: |
           cat >> TMessagesProj/proguard-rules.pro <<'EOF'
